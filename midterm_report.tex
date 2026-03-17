@@ -1,0 +1,171 @@
+\documentclass[11pt]{article}
+\usepackage[margin=0.85in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage[numbers]{natbib}
+
+\setlist{nosep,leftmargin=*}
+\captionsetup{font=small,skip=4pt}
+\setlength{\parskip}{2pt plus 1pt}
+\setlength{\abovecaptionskip}{4pt}
+\setlength{\belowcaptionskip}{2pt}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+
+\title{\vspace{-1.5em}Unsupervised Discovery of Spatiotemporal Patterns\\in Developmental Retinal Waves\\[4pt]\large Midterm Progress Report\vspace{-0.5em}}
+\author{Henry Volkmann\\Vanderbilt University}
+\date{March 2026}
+
+\begin{document}
+\maketitle
+\vspace{-1em}
+
+% ============================================================================
+\section{Problem Formulation}
+% ============================================================================
+
+Retinal waves are spontaneous, coordinated bursts of neural excitation that sweep across the developing retina during postnatal days P0 to P14 in mice.
+These waves are essential for organizing visual circuits: they instruct retinotopic map formation, eye-specific segregation in the lateral geniculate nucleus, and direction-selective wiring in the superior colliculus~\cite{teh2023,arroyo2016}.
+The retina undergoes a neurotransmitter transition during this period: Stage~II waves (P0 to P9) are cholinergic, while Stage~III waves (P10 to P14) are glutamatergic.
+This transition is accompanied by changes in wave frequency, spatial extent, and propagation speed, but the full spatiotemporal structure of this transformation remains poorly characterized.
+
+\textbf{Formal problem.}
+We model retinal activity as a point process on a $23 \times 44$ multi-electrode array (MEA).
+At each wave event $t \in \{1, \dots, N\}$, the retinal state is described by a feature vector $\mathbf{s}_t \in \mathbb{R}^d$ ($d = 23$ after feature engineering) comprising spatial properties (area, initiation coordinates, retinal coverage), temporal properties (duration, inter-wave interval $\Delta t = t_{\text{start}}^{(t)} - t_{\text{start}}^{(t-1)}$, speed statistics), and directional properties (propagation direction, vector displacement).
+Each state also carries a developmental timestamp $\tau_t$ (hours from birth) and a post-extraction time $h_t$ (hours since tissue extraction).
+We observe $N \approx 46{,}700$ wave events across $K = 16$ recordings spanning P5--P12 (${\sim}360$ recording hours).
+Since each recording captures a single extracted retina for 6--54 hours, no individual animal spans the full developmental window; the developmental trajectory must be inferred by stitching together recordings from different animals, a form of pseudo-temporal trajectory inference.
+
+We address three goals:
+\begin{enumerate}
+    \item \textbf{Trajectory inference:} Learn a low-dimensional embedding $f: \mathbb{R}^d \to \mathbb{R}^p$ ($p \ll d$) that recovers the developmental trajectory $\{\mathbf{s}_t\}$ as a function of $\tau_t$ without supervision, disentangling development from post-extraction degradation $h_t$.
+    \item \textbf{Discovery:} Identify structure in the state sequence not captured by existing analyses, including activity-dependent refractory dynamics ($\mathbf{s}_t \to \Delta t_{t+1}$), intrinsic dimensionality changes across developmental stage, and spatial initiation biases.
+    \item \textbf{Prediction:} Assess the feasibility of predicting the next wave state $\mathbf{s}_{t+1}$ (occurrence time, initiation site) from the history $\{\mathbf{s}_{t-k}, \dots, \mathbf{s}_t\}$ and circadian context.
+\end{enumerate}
+
+\textbf{Key confounds.}
+Each observed state $\mathbf{s}_t$ reflects three entangled sources of variation: (i)~developmental change (function of $\tau_t$), (ii)~post-extraction tissue degradation (function of $h_t$), and (iii)~circadian modulation.
+With $K = 16$ recordings from different animals, wave-level statistics are pseudo-replicated; the recording is the effective unit of replication ($N_\text{eff} = 16$).
+
+% ============================================================================
+\section{Data and Methods}
+% ============================================================================
+
+\textbf{Dataset.}
+Data were collected in the Tiriac Lab (Vanderbilt) using a MaxWell MEA system ($23 \times 44$ electrodes).
+An upstream MATLAB pipeline~\cite{yeager2025} detects waves from raw recordings and extracts per-wave features: area (mm$^2$), duration, active pixel count, retinal coverage ratio, propagation speed ($\mu$m/s), instantaneous speed statistics (mean, std, max, min, slope), propagation direction ($\theta$, $\rho$) and vector displacement $(x, y)$, and initiation coordinates.
+Inter-wave interval (IWI) is computed downstream in our Python pipeline from wave start times.
+Metadata provides postnatal age, sex, eye, recording duration, and clock time of recording onset.
+
+\textbf{Pipeline.}
+All analyses use a reproducible Python pipeline (\texttt{src/}) with seeded random states, YAML-driven configuration, and parameter logging.
+
+\textbf{Dimensionality reduction.}
+PCA for linear variance decomposition; UMAP~\cite{mcinnes2018} ($k=15$, $d_\text{min}=0.1$) for nonlinear manifold embedding; T-PHATE~\cite{busch2025} for temporal-aware manifold learning preserving developmental ordering.
+
+\textbf{Deep generative models.}
+Variational Autoencoder (VAE; $d_\text{latent} = 2$--$16$, 200 epochs).
+Manifold-Regularized Autoencoder (MRAE): augments the VAE loss with $\gamma \| D_\text{latent} - D_\text{T\text{-}PHATE} \|_F^2$, forcing latent distances to match T-PHATE distances and transferring developmental geometry into the learned representation.
+
+\textbf{Statistical analyses.}
+Intrinsic dimensionality via participation ratio (the effective number of independent variance axes from PCA eigenvalues), MLE ($k=10$), and two-nearest-neighbor estimators with bootstrap CIs (1,000 resamples).
+Circadian GLM: $\log(\text{IWI}) \sim \text{is\_dark} + \text{post\_extraction} + \text{age}$.
+
+% ============================================================================
+\section{Results}
+% ============================================================================
+
+\subsection{UMAP Recovers a Continuous Developmental Manifold}
+UMAP embedding of all waves reveals ages broadly intermixed across the manifold (Fig.~\ref{fig:umap}b), but wave area shows a smooth gradient (Fig.~\ref{fig:umap}a), demonstrating that UMAP organizes waves by spatiotemporal properties even when age labels do not cleanly separate.
+Post-extraction hours show no clear pattern (Fig.~\ref{fig:umap}c), suggesting degradation does not dominate the manifold structure.
+
+% Figure 1: UMAP
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/umap_feature_panels.png}
+    \caption{UMAP embedding of 15,000 subsampled waves colored by (a) wave area, (b) age, and (c) post-extraction hours. Ages are broadly intermixed, but wave area shows a clear gradient. Post-extraction time shows no clear pattern on the manifold.}
+    \label{fig:umap}
+\end{figure}
+
+\subsection{T-PHATE Provides a Developmental Coordinate System}
+Standard PHATE, using only feature similarity, does not separate ages (ANOVA $F = 104$; Fig.~\ref{fig:tphate}a).
+T-PHATE~\cite{busch2025} augments pairwise distance with a temporal penalty proportional to $|\tau_i - \tau_j|$, and age groups then separate along a continuous trajectory ($F = 12{,}522$; Fig.~\ref{fig:tphate}b).
+However, variance decomposition reveals that 99\% of T-PHATE's distance structure comes from the temporal component, with only 1\% from features.
+The age separation is therefore largely imposed by the temporal prior rather than discovered from wave properties.
+The UMAP result (Section~3.1) is the more informative finding: individual waves do not carry a strong developmental fingerprint, and ages overlap substantially in feature space.
+T-PHATE is best understood as a visualization tool that provides a developmental coordinate system for studying how wave properties change along the trajectory, not as evidence that features alone encode developmental stage.
+
+% Figure 2: T-PHATE comparison
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/tphate_comparison.png}
+    \caption{(a) Standard PHATE embeds waves using only feature similarity; ages are intermixed ($F = 104$). (b) T-PHATE adds a developmental-time penalty to the distance metric; ages separate into an ordered trajectory ($F = 12{,}522$). Each dot is one wave, colored by postnatal age.}
+    \label{fig:tphate}
+\end{figure}
+
+\subsection{Intrinsic Dimensionality Tracks Circuit Maturation}
+The participation ratio (PR), computed from PCA eigenvalues as $\text{PR} = (\sum \lambda_i)^2 / \sum \lambda_i^2$, estimates the effective number of independent axes of variation.
+PR peaks at P8 (7.55 [7.06--8.00] 95\% CI) and drops at P10 (4.72 [4.39--5.07]; non-overlapping CI).
+This is not variance dampening: feature variances \emph{increase} at P10, but features become more correlated (mean pairwise $r$: 0.156 $\to$ 0.204; PC1: 22\% $\to$ 34\%), indicating \textbf{coordination, not dampening}.
+
+\subsection{Circadian Modulation}
+A GLM reveals a significant dark-phase effect on IWI ($\beta = -0.10$, $p = 3 \times 10^{-17}$), age-dependent: P5, P7, P10 show reduced IWI in darkness ($\beta = -0.15$ to $-0.32$), while P8 shows the opposite ($\beta = +0.29$, $p = 2 \times 10^{-9}$).
+Overall $R^2 = 0.074$, small but statistically robust after controlling for confounds.
+
+% ============================================================================
+\section{Evaluation}
+% ============================================================================
+
+\textbf{Degradation disentanglement.}
+T-PHATE achieves $F = 12{,}522$ for age separation versus PHATE $F = 104$, but as noted in Section~3.2, this separation is largely driven by the temporal prior (99\% of distance variance) rather than feature structure alone.
+
+\textbf{Known limitations.}
+$N_\text{eff} = 16$; wave-level inference is pseudo-replicated.
+P8 ($n = 1$) and P7 (sole female) introduce sex $\times$ age confounds.
+
+% ============================================================================
+\section{Future Directions}
+% ============================================================================
+
+(1)~Correct anisotropic spatial normalization and re-run embeddings.
+(2)~Process raw \texttt{.h5} spike recordings directly (Python port written; blocked on data transfer).
+(3)~Predictive modeling: VAE + HMM for temporal wave prediction.
+(4)~Data-driven Stage~II/III boundary delineation.
+
+% ============================================================================
+\section{Code Availability}
+% ============================================================================
+
+All code: \url{https://github.com/henryvolkmann/LongTermRecording} (collaborator \texttt{hiraksarkar} to be added).
+Reproducible pipeline (\texttt{config.yaml} $\to$ \texttt{src/pipeline.py}), 25+ analysis scripts, modular Python package.
+Data are lab-internal (Tiriac Lab, Vanderbilt); processed results and figures are version-controlled.
+
+\textbf{Acknowledgements.}
+Claude Code (Anthropic) was used for code implementation, troubleshooting, and document formatting throughout the project.
+
+\begingroup
+\small
+\begin{thebibliography}{9}
+\bibitem[Teh et~al.(2023)]{teh2023}
+K.~L. Teh et~al. Retinal waves align the concentric orientation map in mouse superior colliculus to the center of vision. \emph{Sci.\ Adv.}, 9(19):eadf4240, 2023.
+
+\bibitem[Arroyo and Feller(2016)]{arroyo2016}
+D.~A. Arroyo and M.~B. Feller. Spatiotemporal features of retinal waves instruct the wiring of the visual circuitry. \emph{Front.\ Neural Circuits}, 10:54, 2016.
+
+\bibitem[McInnes et~al.(2020)]{mcinnes2018}
+L.~McInnes, J.~Healy, and J.~Melville. {UMAP}: Uniform manifold approximation and projection for dimension reduction. \emph{arXiv:1802.03426}, 2020.
+
+\bibitem[Busch et~al.(2025)]{busch2025}
+E.~L. Busch et~al. Accelerated learning of a noninvasive human brain-computer interface via manifold geometry. \emph{bioRxiv}, 2025.03.29.646109, 2025.
+
+\bibitem[Yeager et~al.(2025)]{yeager2025}
+K.~M. Yeager et~al. A toolbox for navigating and analyzing the spatiotemporal properties of retinal waves. \emph{bioRxiv}, 2025.10.23.684204, 2025.
+\end{thebibliography}
+\endgroup
+
+\end{document}
